@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent / "username_results"
-WORDS = "/usr/share/dict/words"
+WORDS = str(Path(__file__).resolve().parent / "words.txt")  # filtered list, 3-8 letters
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 DIGITS = "0123456789"
 CLASSES = {"l": LETTERS, "d": DIGITS, "a": LETTERS + DIGITS,

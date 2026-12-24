@@ -18,4 +18,4 @@ Roblox and Mojang don't allow lookups from other websites, which is why those tw
 
 "Available" means no account has the name right now. A platform can still refuse it. Instagram has no reliable public lookup, so each hit links to its Instagram page to check by hand.
 
-`words.txt` comes from the public domain 1934 Webster's word list.
+`words.txt` comes from the public domain 1934 Webster's word list, with words that platforms are likely to ban removed (slurs, profanity, sexual terms, drugs, violence). The filter isn't exhaustive, and each platform has the final say. Names from the other scan modes aren't filtered.
