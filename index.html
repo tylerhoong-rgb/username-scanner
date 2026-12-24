@@ -28,7 +28,7 @@ input[type=text],textarea{font-family:var(--mono)}
 .row{display:flex;gap:12px}.row>*{flex:1;min-width:0}
 .checks{display:flex;flex-wrap:wrap;gap:4px 18px}
 .checks label{display:flex;gap:8px;align-items:center;min-height:36px}
-input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
+input[type=checkbox]{flex:none;width:18px;height:18px;accent-color:var(--accent)}
 .preview{border-top:1px solid var(--line);padding-top:14px;overflow-wrap:anywhere}
 .preview span{font-family:var(--mono)}
 button{font:inherit;font-weight:600;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
@@ -66,6 +66,7 @@ details p{margin-top:10px;max-width:68ch}
     <option value="pattern">Pattern</option>
     <option value="leet">Number swaps of one word</option>
     <option value="list">My own list</option>
+    <option value="namemc">Names copied from NameMC</option>
    </select></label>
   <label class="f" data-for="chars">Characters to use
    <input type="text" id="chars" value="abcdefghijklmnopqrstuvwxyz" autocapitalize="off" spellcheck="false"></label>
@@ -80,6 +81,11 @@ details p{margin-top:10px;max-width:68ch}
    <input type="text" id="word" value="ghost" autocapitalize="off" spellcheck="false"></label>
   <label class="f" data-for="list">Names, one per line
    <textarea id="list" rows="6" autocapitalize="off" spellcheck="false"></textarea></label>
+  <div data-for="namemc" style="display:grid;gap:4px">
+   <label class="f">Text copied from NameMC
+    <textarea id="namemc" rows="6" autocapitalize="off" spellcheck="false"></textarea></label>
+   <p class="dim small">Open <a href="https://namemc.com/minecraft-names" target="_blank" rel="noopener noreferrer">NameMC's name list</a>, select the names, copy and paste them here. Times, numbers and headings are ignored.</p>
+  </div>
   <div>
    <div class="small" style="font-weight:600">Platforms</div>
    <div class="checks" id="plats">
@@ -88,6 +94,7 @@ details p{margin-top:10px;max-width:68ch}
     <label><input type="checkbox" value="discord" checked>Discord</label>
    </div>
   </div>
+  <div class="checks" id="dwrap"><label><input type="checkbox" id="dfilter" checked>Only check Discord for names free on Roblox or Minecraft</label></div>
   <div class="row">
    <label class="f">Order<select id="order"><option value="random">Random</option><option value="seq">In order</option></select></label>
    <label class="f">Stop after<input type="number" id="limit" min="0" value="200"></label>
@@ -111,7 +118,8 @@ details p{margin-top:10px;max-width:68ch}
 <details><summary>How this works and what to expect</summary>
 <p>Checks run in your browser. Names are sent to Discord directly, to PlayerDB for Minecraft and to RoProxy for Roblox. The last two are independent services, used because Roblox and Mojang don't answer other websites.</p>
 <p>"Looks available" means no account has the name right now. A platform can still refuse it, and Minecraft holds recently changed names for a while.</p>
-<p>Discord blocks lookups after a small number of names, often for half an hour. The scan waits and carries on. Keep this tab open and visible, because browsers slow down hidden tabs.</p>
+<p>Discord blocks lookups for up to half an hour at a time. Its limit isn't published and varies, from about 20 names down to one. To make blocks less likely, this page sends it at most 12 names every 35 minutes. By default it only asks about names already free on Roblox or Minecraft. If Discord blocks you anyway, the scan waits and carries on.</p>
+<p>NameMC blocks automated access, so names from there have to be pasted in. Keep this tab open and visible, because browsers slow down hidden tabs.</p>
 <p>Instagram has no reliable public lookup, so each result links to its Instagram page for you to check. Names already checked are remembered in this browser and skipped next time.</p>
 </details>
 </main>
@@ -141,7 +149,7 @@ const P = {
       const [, d] = await getJSON("https://playerdb.co/api/player/minecraft/" + encodeURIComponent(n));
       return d.code === "player.found" ? "taken" : d.code === "minecraft.invalid_username" ? "available" : "unknown";
     }},
-  discord: {label:"Discord", delay:2000, min:2, max:32, rule:/^(?!.*\.\.)[a-z0-9_.]{2,32}$/, claim:"https://discord.com/register",
+  discord: {label:"Discord", delay:4000, min:2, max:32, rule:/^(?!.*\.\.)[a-z0-9_.]{2,32}$/, claim:"https://discord.com/register",
     async check(n) {
       const [s, d] = await getJSON("https://discord.com/api/v9/unique-username/username-attempt-unauthed",
         {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({username:n})});
@@ -149,6 +157,22 @@ const P = {
       return s === 400 && d.errors?.username ? "invalid" : "unknown";
     }},
 };
+
+/* Discord gives no warning before blocking, so stay under a fixed budget. It is saved so a reload can't exceed it. */
+const BUDGET = {max:12, span:35 * 60e3};
+function discordWait(now = Date.now()) {
+  const b = read("us-discord", {}), t = (b.times || []).filter(x => x > now - BUDGET.span);
+  return Math.max((b.until || 0) - now, t.length >= BUDGET.max ? t[t.length - BUDGET.max] + BUDGET.span - now : 0, 0);
+}
+function discordUsed(until) {
+  const now = Date.now(), b = read("us-discord", {});
+  write("us-discord", {times:[...(b.times || []).filter(x => x > now - BUDGET.span), ...(until ? [] : [now])], until:until || b.until || 0});
+}
+const clock = ms => new Date(Date.now() + ms).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
+/* Pull names out of text copied from a NameMC page. */
+const NOT_NAMES = new Set("name names minecraft namemc search searches month time available availability later soon dropping length language any all skin skins cape capes server servers profile profiles status unavailable sign login english more next previous day days hour hours minute minutes second seconds ago views sort filter order".split(" "));
+const fromNameMC = text => [...new Set(text.toLowerCase().split(/\s+/)
+  .filter(w => /^[a-z0-9_]{3,16}$/.test(w) && !/^\d+[dhms]?$/.test(w) && !NOT_NAMES.has(w)))];
 
 /* ---------- name sources: {total, make(min,max)} ---------- */
 const gcd = (a, b) => { while (b) [a, b] = [b, a % b]; return a; };
@@ -192,8 +216,8 @@ async function source() {
     groups = [[...val("word")].map(c => LEET[c] || c)];
   } else {
     const list = mode === "words" ? (await loadWords()).filter(w => w.length >= lo && w.length <= hi)
-      : [...new Set(val("list").split(/[\s,]+/).filter(Boolean))];
-    if (!list.length) throw Error(mode === "words" ? "The word list has words of 3 to 8 letters." : "Add at least one name.");
+      : mode === "namemc" ? fromNameMC($("namemc").value) : [...new Set(val("list").split(/[\s,]+/).filter(Boolean))];
+    if (!list.length) throw Error(mode === "words" ? "The word list has words of 3 to 8 letters." : mode === "namemc" ? "Paste some names from NameMC." : "Add at least one name.");
     return {total:BigInt(list.length), make:() => rnd ? shuffled(list) : list};
   }
   return {total:groups.reduce((t, g) => t + size(g), 0n),
@@ -218,6 +242,7 @@ for (const p in P) {
 function hitRow(h) {
   const li = el("li"), pl = P[h.p]; if (!pl) return li;
   li.append(el("span", h.n, "name"), el("span", pl.label, "dim small"), link("Claim", pl.claim),
+    ...(h.p === "minecraft" ? [link("NameMC", "https://namemc.com/search?q=" + encodeURIComponent(h.n))] : []),
     link("Check Instagram", `https://www.instagram.com/${encodeURIComponent(h.n)}/`));
   return li;
 }
@@ -236,7 +261,20 @@ function alertHit(p, n) {
 }
 
 /* ---------- scanning ---------- */
-let ctl = null;
+let ctl = null, feed = null;
+/* Names free elsewhere, handed to Discord as they turn up. Starts with earlier finds it hasn't checked. */
+function makeFeed(sig) {
+  const q = [...new Set(hits.filter(h => h.p !== "discord").map(h => h.n))]; let closed = false;
+  return {push:n => q.push(n), close:() => closed = true,
+    make:async function*() {
+      const given = new Set();
+      while (!sig.aborted) {
+        if (q.length) { const n = q.shift(); if (!given.has(n)) { given.add(n); yield n; } }
+        else if (closed) return;
+        else { rows.discord.state.textContent = "Waiting for names free elsewhere"; await sleep(300, sig); }
+      }
+    }};
+}
 const sleep = (ms, sig) => new Promise(res => {
   if (sig.aborted) return res();
   const end = () => { clearTimeout(t); sig.removeEventListener("abort", end); res(); }, t = setTimeout(end, ms);
@@ -245,11 +283,17 @@ const sleep = (ms, sig) => new Promise(res => {
 async function lookup(p, n, sig) {
   let fails = 0, backoff = 15;
   while (!sig.aborted) {
+    if (p === "discord") {
+      const w = discordWait();
+      if (w) { rows[p].state.textContent = `Paused until ${clock(w)} to stay under Discord's limit`; await sleep(w + 1000, sig); continue; }
+      rows[p].state.textContent = "Checking " + n; discordUsed();
+    }
     try { const r = await P[p].check(n); if (r !== "unknown") return r; }
     catch (e) {
       if (e instanceof RateLimited) {
         const wait = Math.max(e.wait, backoff); backoff = Math.min(backoff * 2, 600);
         rows[p].state.textContent = "Rate limited until " + new Date(Date.now() + wait * 1000).toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"});
+        if (p === "discord") discordUsed(Date.now() + wait * 1000);
         await sleep(wait * 1000, sig); continue;
       }
     }
@@ -263,7 +307,7 @@ async function scan(p, src, limit, sig) {
   let checked = 0, bad = 0, seen = 0, end = "Finished";
   const show = () => row.n.textContent = `${checked} checked, ${c.available} found`;
   show();
-  for (const n of src.make(pl.min, pl.max)) {
+  for await (const n of src.make(pl.min, pl.max)) {
     if (++seen % 2000 === 0) await sleep(0, sig);
     if (sig.aborted) break;
     if (limit && checked >= limit) break;
@@ -275,7 +319,7 @@ async function scan(p, src, limit, sig) {
     if (r === "unknown") { if (++bad === 3) { end = "Stopped: the lookup isn't answering"; break; } }
     else {
       bad = 0; checked++; c[r]++; done[p].add(n); if (checked % 10 === 0) saveDone(p);
-      if (r === "available") { const h = {p, n}; hits.push(h); write("us-hits", hits); $("hits").prepend(hitRow(h)); hitCount(); alertHit(p, n); }
+      if (r === "available") { const h = {p, n}; hits.push(h); write("us-hits", hits); $("hits").prepend(hitRow(h)); hitCount(); alertHit(p, n); if (p !== "discord") feed?.push(n); }
       show();
     }
     await sleep(pl.delay, sig);
@@ -289,6 +333,8 @@ let turn = 0;
 async function preview() {
   const mine = ++turn, box = $("preview"), mode = $("mode").value;
   document.querySelectorAll("[data-for]").forEach(e => e.hidden = !e.dataset.for.split(" ").includes(mode));
+  const on = [...document.querySelectorAll("#plats input:checked")].map(i => i.value);
+  $("dwrap").hidden = !(on.includes("discord") && on.length > 1);
   try {
     const s = await source(), eg = []; if (mine !== turn) return;
     for (const n of s.make()) { eg.push(n); if (eg.length === 4) break; }
@@ -313,7 +359,10 @@ $("form").addEventListener("submit", async ev => {
     $("fields").disabled = true; $("go").textContent = "Stop scan";
     for (const p in P) if (!plats.includes(p)) { rows[p].state.textContent = "Not selected"; rows[p].n.textContent = ""; }
     $("clear").disabled = true;
-    await Promise.all(plats.map(p => scan(p, src, Math.max(0, +$("limit").value || 0), mine.signal)));
+    const limit = Math.max(0, +$("limit").value || 0), others = plats.filter(p => p !== "discord");
+    feed = plats.includes("discord") && others.length && $("dfilter").checked ? makeFeed(mine.signal) : null;
+    const first = Promise.all(others.map(p => scan(p, src, limit, mine.signal))).finally(() => feed?.close());
+    await Promise.all([first, plats.includes("discord") && scan("discord", feed || src, limit, mine.signal)]);
   } catch (e) { fail(e.message); }
   ctl = null; $("fields").disabled = $("go").disabled = $("clear").disabled = false; $("go").textContent = "Start scan";
 });

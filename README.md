@@ -6,6 +6,12 @@ Finds usernames that look available on Roblox, Minecraft and Discord, and tells 
 
 **Command line** (Python 3, nothing to install): `python3 username_scanner.py`
 
+## Discord and NameMC
+
+Discord blocks lookups for up to half an hour at a time, and its limit isn't published and varies. To make blocks less likely, the scanner sends it at most 12 names every 35 minutes, and by default only names already free on Roblox or Minecraft. If it is blocked anyway, it waits and carries on.
+
+NameMC blocks automated access, so the scanner never contacts it. Copy names from its site and paste them into "Names copied from NameMC".
+
 ## How the website checks names
 
 Everything runs in your browser. Names being checked are sent to:

@@ -11,6 +11,7 @@ import itertools
 import json
 import math
 import os
+import queue
 import random
 import re
 import subprocess
@@ -115,11 +116,40 @@ PLATFORMS = {
                r"(?=.{3,20}$)[a-z0-9]+(_[a-z0-9]+)?", "https://www.roblox.com/"),
     "minecraft": (check_minecraft, 1.1, r"[a-z0-9_]{3,16}",
                   "https://www.minecraft.net/en-us/msaprofile/mygames/editprofile"),
-    "discord": (check_discord, 2.0,
+    "discord": (check_discord, 4.0,
                 r"(?!.*\.\.)[a-z0-9_.]{2,32}", "https://discord.com/register"),
     "instagram": (None, 0,
                   r"(?!.*\.\.)(?!\.)[a-z0-9_.]{1,30}(?<!\.)", None),
 }
+
+
+# Discord blocks for up to half an hour with no warning, after anything from 1 to
+# 20 lookups. A fixed budget makes that less likely. It is saved between runs.
+BUDGET_MAX, BUDGET_SPAN = 12, 35 * 60
+
+
+class DiscordBudget:
+    def __init__(self, path):
+        self.path, self.times, self.until = path, [], 0
+        try:
+            saved = json.loads(path.read_text())
+            self.times, self.until = list(saved["times"]), float(saved["until"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def wait(self):
+        now = time.time()
+        self.times = [t for t in self.times if t > now - BUDGET_SPAN]
+        full = len(self.times) >= BUDGET_MAX
+        next_free = self.times[-BUDGET_MAX] + BUDGET_SPAN if full else 0
+        return max(self.until - now, next_free - now, 0)
+
+    def used(self, blocked_for=0):
+        if blocked_for:
+            self.until = time.time() + blocked_for
+        else:
+            self.times.append(time.time())
+        self.path.write_text(json.dumps({"times": self.times, "until": self.until}))
 
 
 # ---------- name generators ----------
@@ -209,10 +239,19 @@ def load_done(path):
         return {row[0] for row in csv.reader(f) if row}
 
 
-def lookup(platform, check, name):
+def lookup(platform, check, name, budget=None):
     """Check one name, waiting out rate limits and retrying network errors."""
     failures, backoff = 0, 15
     while not stop.is_set():
+        if budget:
+            pause = budget.wait()
+            if pause:
+                until = datetime.fromtimestamp(time.time() + pause)
+                say(f"  {platform}: pausing until {until:%H:%M} to stay under "
+                    "its limit", COLORS[UNKNOWN])
+                stop.wait(pause + 1)
+                continue
+            budget.used()
         try:
             result = check(name)
             if result != UNKNOWN:
@@ -220,6 +259,8 @@ def lookup(platform, check, name):
         except RateLimited as e:
             wait = max(e.wait, backoff)
             backoff = min(backoff * 2, 600)
+            if budget:
+                budget.used(blocked_for=wait)
             say(f"  {platform}: rate limited, waiting {wait:.0f}s", COLORS[UNKNOWN])
             stop.wait(wait)
             continue
@@ -232,21 +273,44 @@ def lookup(platform, check, name):
     return None
 
 
-def scan(platform, a, summary):
+def free_elsewhere(feed):
+    """Yield names found free on other platforms: earlier ones, then new ones."""
+    path, given = OUT / "available.txt", set()
+    earlier = [line.split() for line in path.read_text().splitlines()] if path.exists() else []
+    for row in earlier:
+        if len(row) == 3 and row[1] != "discord" and row[2] not in given:
+            given.add(row[2])
+            yield row[2]
+    while not stop.is_set():
+        try:
+            name = feed.get(timeout=0.3)
+        except queue.Empty:
+            continue
+        if name is None:
+            return
+        if name not in given:
+            given.add(name)
+            yield name
+
+
+def scan(platform, a, summary, feed=None):
     check, delay, rule, claim_url = PLATFORMS[platform]
     delay = max(delay, a.delay or 0)
     path = OUT / f"{platform}_checked.csv"
     done = load_done(path)
+    is_discord = platform == "discord"
+    budget = DiscordBudget(OUT / "discord_budget.json") if is_discord else None
+    source = free_elsewhere(feed) if is_discord and feed else names(a)
     counts = dict.fromkeys((FREE, TAKEN, INVALID, UNKNOWN), 0)
     checked = unknown_run = 0
     with open(path, "a", newline="") as log, open(OUT / "available.txt", "a") as hits:
         writer = csv.writer(log)
-        for name in names(a):
+        for name in source:
             if stop.is_set() or (a.limit and checked >= a.limit):
                 break
             if name in done or not re.fullmatch(rule, name):
                 continue
-            result = lookup(platform, check, name)
+            result = lookup(platform, check, name, budget)
             if result is None:
                 break
             checked += 1
@@ -268,6 +332,8 @@ def scan(platform, a, summary):
                     hits.write(f"{now}  {platform:<10} {name}\n")
                     hits.flush()
                     notify(platform, name)
+                    if feed and not is_discord:
+                        feed.put(name)
                     if a.open and counts[FREE] == 1:
                         webbrowser.open(claim_url)
                 else:
@@ -335,6 +401,9 @@ def parse_args():
                         help="seconds between checks (can only slow the defaults down)")
     common.add_argument("--open", action="store_true",
                         help="open the claim page on each platform's first hit")
+    common.add_argument("--discord-all", action="store_true",
+                        help="check every name on Discord, not only names already "
+                             "free on another chosen platform")
     common.add_argument("--dry-run", action="store_true",
                         help="print the names without checking them")
     sub = p.add_subparsers(dest="mode")
@@ -352,7 +421,7 @@ def parse_args():
     v.add_argument("word")
     a = p.parse_args()
     if a.mode is None:
-        a = argparse.Namespace(seed=1, delay=None, dry_run=False, prefix="",
+        a = argparse.Namespace(seed=1, delay=None, dry_run=False, discord_all=False, prefix="",
                                suffix="", wordlist=WORDS)
         menu(a)
     return a
@@ -382,21 +451,28 @@ def main():
     if "instagram" in chosen:
         list_instagram(a)
     summary = {}
-    threads = [threading.Thread(target=scan, args=(x, a, summary), daemon=True)
-               for x in chosen if x != "instagram"]
+    live = [x for x in chosen if x != "instagram"]
+    feed = queue.Queue() if "discord" in live and len(live) > 1 and not a.discord_all else None
+    threads = {x: threading.Thread(target=scan, args=(x, a, summary, feed), daemon=True)
+               for x in live}
     if not threads:
         return
     say("Scanning. Ctrl+C stops; the same command resumes later.\n")
-    for t in threads:
+    if feed:
+        say("Discord only gets names found free elsewhere (--discord-all to change).\n")
+    for t in threads.values():
         t.start()
     try:
-        for t in threads:
-            while t.is_alive():
-                t.join(0.3)
+        # Discord last: the others finishing is what ends its feed.
+        for x in sorted(threads, key=lambda x: x == "discord"):
+            if x == "discord" and feed:
+                feed.put(None)
+            while threads[x].is_alive():
+                threads[x].join(0.3)
     except KeyboardInterrupt:
         say("\nStopping...")
         stop.set()
-        for t in threads:
+        for t in threads.values():
             t.join(20)
     print()
     for platform, c in summary.items():
